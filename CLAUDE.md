@@ -16,7 +16,7 @@
 scenes/<場景名稱>/
   REQUEST.md       這個場景的需求稿（原文保存，修改時追加「修改紀錄」）
   index.src.html   可讀的原始碼，所有修改都在這裡做
-  index.html       由 index.src.html 壓縮產生的成品，不手動編輯
+  index.html       由 index.src.html 壓縮產生的成品，不手動編輯（`npm run build`）
 docs/
   scene-request-template.md   需求稿範本
 ```
@@ -50,6 +50,11 @@ docs/
 - 用 headless Chromium 開啟頁面，確認 shader 能編譯、沒有驗證錯誤或例外
 - 截一張畫面確認內容正常
 - 若環境中的 Chromium 無法提供 WebGPU adapter，要在回報中明講「未能實際執行」，不可宣稱已驗證
+- 工具：`npm run smoke -- <html> <輸出資料夾> [操作腳本.js]`（`tools/smoke.cjs`）
+- 已知限制：這個 headless 環境中，WebGPU 畫到 canvas 會讓裝置被回報為 lost（reason: destroyed），
+  所以每個場景都要支援 `?offscreen`：不輸出到 canvas、迴圈中不渲染，並提供 `window.__capture()`
+  （離屏渲染一張畫面，回傳 PNG dataURL）。smoke 工具會用它截圖
+- 場景可提供 `window.__dbg` 供測試腳本傳送位置、推進邏輯等
 - 量測並回報檔案大小
 
 **使用者實機驗收**

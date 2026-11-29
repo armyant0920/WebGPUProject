@@ -544,19 +544,20 @@ struct VF { @builtin(position) p:vec4f, @location(0) uv:vec2f };
   let wh = u.ivp * vec4f(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0); let wp = wh.xyz / wh.w;
   let ro = u.cam.xyz; let rv = wp - ro; let rl = max(length(rv), 0.0001); let rd = rv / rl; let len = min(rl, 28.0);
   // 手電筒體積光（含陰影）
-  let jit = h2(i.p.xy + vec2f(fract(u.cam.w * 7.13) * 97.0, 0.0));
+  let ign = fract(52.9829189 * fract(dot(i.p.xy, vec2f(0.06711056, 0.00583715))));
+  let jit = fract(ign + u.cam.w * 7.13);
   var sc = 0.0;
-  for (var s = 0; s < 20; s++) {
-    let p = ro + rd * ((f32(s) + jit) / 20.0 * len);
+  for (var s = 0; s < 28; s++) {
+    let p = ro + rd * ((f32(s) + jit) / 28.0 * len);
     let fv = p - u.flp.xyz; let fd = length(fv); let c = dot(fv / fd, u.fld.xyz);
     if (c > u.fld.w) {
       let lc = u.lvp * vec4f(p, 1.0); let nd = lc.xyz / lc.w; let su = nd.xy * vec2f(0.5, -0.5) + 0.5;
-      let sh = textureSampleCompareLevel(shadowT, shadowS, su, nd.z);
+      let sh = textureSampleCompareLevel(shadowT, shadowS, su, nd.z - 0.0015);
       let dust = 0.55 + 0.9 * n3(p * 1.7 + vec3f(0.0, -u.cam.w * 0.08, u.cam.w * 0.03));
       sc += ss(u.fld.w, u.misc.y, c) * sh * dust / (1.0 + fd * fd * 0.35);
     }
   }
-  col += vec3f(1.0, 0.92, 0.78) * sc * len / 20.0 * 0.035 * u.flp.w;
+  col += vec3f(1.0, 0.92, 0.78) * sc * len / 28.0 * 0.022 * u.flp.w;
   // 燈泡光暈
   for (var k = 0u; k < 16u; k++) {
     let P = u.L[k * 2u]; let Cc = u.L[k * 2u + 1u];
@@ -898,14 +899,20 @@ function computeCam() {
   const cy = S.cam.yaw, cp = S.cam.pitch + S.cam.recoil, a = S.aimT;
   C.fwd = [Math.sin(cy) * Math.cos(cp), Math.sin(cp), Math.cos(cy) * Math.cos(cp)];
   C.right = [-Math.cos(cy), 0, Math.sin(cy)];
-  const back = 2.4 - 1.25 * a, side = 0.55 + 0.1 * a, up = 0.1;
+  const back = 2.4 - 0.85 * a, side = 0.55 + 0.2 * a, up = 0.1 + 0.18 * a;
   const pv = [S.p.x, 1.5 - S.p.fall * 0.5, S.p.z];
-  const dx = C.right[0] * side - C.fwd[0] * back, dy = up - C.fwd[1] * back, dz = C.right[2] * side - C.fwd[2] * back;
-  const L = Math.hypot(dx, dy, dz); let t = L;
-  for (let s = 0.05; s <= L; s += 0.05) {
-    const x = pv[0] + dx / L * s, y = pv[1] + dy / L * s, z = pv[2] + dz / L * s;
-    if (y < 0.15 || y > WH - 0.15 || wallAt(x + 0.2, z) || wallAt(x - 0.2, z) || wallAt(x, z + 0.2) || wallAt(x, z - 0.2)) { t = Math.max(0.05, s - 0.1); break; }
-  }
+  // 先往肩膀側移，再往後拉；兩段各自檢查碰撞，避免靠牆時鏡頭縮進頭裡
+  const blocked = (x, y, z) => y < 0.15 || y > WH - 0.15 || wallAt(x + 0.2, z) || wallAt(x - 0.2, z) || wallAt(x, z + 0.2) || wallAt(x, z - 0.2);
+  const march = (o, d, L) => {
+    for (let s = 0.05; s <= L; s += 0.05) if (blocked(o[0] + d[0] * s, o[1] + d[1] * s, o[2] + d[2] * s)) return Math.max(0, s - 0.1);
+    return L;
+  };
+  const sd = [C.right[0], up / side, C.right[2]], sl = Math.hypot(...sd);
+  const ts = march(pv, sd.map(v => v / sl), side * sl);
+  const sp = [pv[0] + sd[0] / sl * ts, pv[1] + sd[1] / sl * ts, pv[2] + sd[2] / sl * ts];
+  const bd = [-C.fwd[0], -C.fwd[1], -C.fwd[2]];
+  const tb = march(sp, bd, back);
+  const dx = sp[0] + bd[0] * tb - pv[0], dy = sp[1] + bd[1] * tb - pv[1], dz = sp[2] + bd[2] * tb - pv[2], L = 1, t = 1;
   const sh = S.shake;
   C.pos = [pv[0] + dx / L * t + (Math.random() - 0.5) * sh, pv[1] + dy / L * t + (Math.random() - 0.5) * sh, pv[2] + dz / L * t + (Math.random() - 0.5) * sh];
 }
@@ -947,9 +954,9 @@ function fire() {
   for (const e of S.enemies) {
     if (e.dead) continue;
     const fx = Math.sin(e.yaw), fz = Math.cos(e.yaw);
-    const th = raySphere(o, d, [e.x + fx * 0.3, 1.55, e.z + fz * 0.3], 0.17);
+    const th = raySphere(o, d, [e.x + fx * 0.28, 1.56, e.z + fz * 0.28], 0.19);
     if (th !== null && th < bt && th > minT) { bt = th; best = { e, head: true }; }
-    const tb = rayCapsule(o, d, [e.x, 0.25, e.z], [e.x + fx * 0.2, 1.35, e.z + fz * 0.2], 0.27);
+    const tb = rayCapsule(o, d, [e.x, 0.25, e.z], [e.x + fx * 0.22, 1.42, e.z + fz * 0.22], 0.31);
     if (tb !== null && tb < bt && tb > minT) { bt = tb; best = { e, head: false }; }
   }
   const hx = o[0] + d[0] * bt, hy = o[1] + d[1] * bt, hz = o[2] + d[2] * bt;
@@ -1197,7 +1204,7 @@ function postTarget() {
   return offTex.createView();
 }
 window.__capture = async () => {
-  render();
+  render(1);
   const bpr = Math.ceil(cw * 4 / 256) * 256;
   const rb = device.createBuffer({ size: bpr * ch, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
   const enc = device.createCommandEncoder();
@@ -1215,7 +1222,7 @@ window.__capture = async () => {
 };
 const frameTimes = [];
 let fpsT = 0;
-function render() {
+function render(dt = 1 / 60) {
   computeCam();
   A.listen(C.pos, C.fwd);
   const p = S.p;
@@ -1231,10 +1238,10 @@ function render() {
   const ht = Math.max(2, rayWorld(C.pos, C.fwd, 30, 0.1));
   let tgt = [C.pos[0] + C.fwd[0] * ht - fp[0], C.pos[1] + C.fwd[1] * ht - fp[1], C.pos[2] + C.fwd[2] * ht - fp[2]];
   const tl = Math.hypot(...tgt); tgt = tgt.map(v => v / tl);
-  const fk = Math.min(1, 0.25);
+  const fk = 1 - Math.exp(-dt * 18);
   flDir = flDir.map((v, k) => v + (tgt[k] - v) * fk);
   const fdl = Math.hypot(...flDir); flDir = flDir.map(v => v / fdl);
-  let flI = 7.0;
+  let flI = 6.0;
   if (p.hp < 35 && p.hp > 0 && hash(Math.floor(S.t * 15)) > 0.9) flI *= 0.25;
   if (S.mode === 'dead') flI *= Math.max(0, 1 - S.endT * 0.3);
 
@@ -1288,7 +1295,7 @@ function frame(now) {
   if (S.mode === 'play') update(dt);
   else if (S.mode === 'dead' || S.mode === 'win') updateEnd(dt);
   else S.t += dt;
-  render();
+  if (!OFFSCREEN) render(dt); // 離屏測試模式只在 __capture() 時渲染
   updateHud(dt);
   updateFps(ms, dt);
   requestAnimationFrame(frame);
@@ -1303,6 +1310,7 @@ window.__dbg = {
   use() { S.wantUse = true; },
   cam(yaw, pitch) { S.cam.yaw = yaw; S.cam.pitch = pitch; },
   tp(x, z) { S.p.x = x; S.p.z = z; },
+  view() { computeCam(); return { pos: C.pos, fwd: C.fwd, wall: rayWorld(C.pos, C.fwd, 40, 0.03) }; },
 };
 requestAnimationFrame(frame);
 })();
