@@ -202,7 +202,8 @@ function resetGame() {
   S.wantFire = false; S.wantUse = false; S.kills = 0; S.playTime = 0;
   S.cam = { yaw: 0, pitch: -0.12, recoil: 0 };
   S.p = { x: spawns.player.x, z: spawns.player.z, yaw: 0, vx: 0, vz: 0, kx: 0, kz: 0, hp: 100, ammo: 10, reserve: 10,
-    reload: 0, fireCd: 0, ph: 0, spd: 0, key: false, fall: 0 };
+    reload: 0, fireCd: 0, ph: 0, spd: 0, key: false, fall: 0, raise: 0, pending: false, kick: 0 };
+  S.gunTip = [0, 0, 0]; S.gunDir = [0, 0, 1]; S.gunRight = [1, 0, 0]; S.gunMag = [0, 0, 0];
   S.enemies = spawns.enemies.map((e, k) => ({ x: e.x, z: e.z, yaw: hash(k + 3) * 6.28, hp: 100, spd: 0.9 + hash(k + 7) * 0.65,
     seed: hash(k + 11) * 100, active: false, dead: false, fall: 0, ph: 0, atk: -1, cool: 0, stag: 0, groan: 2 + hash(k) * 5,
     mv: 0, limp: hash(k + 5) > 0.5 ? 1 : 0, gown: hash(k + 9) > 0.5 }));
@@ -341,10 +342,10 @@ const A = {
     this.tone({ f: 150, f1: 36, d: 0.24, g: 0.9 });
   },
   dry() { this.noise({ d: 0.04, type: 'highpass', f: 2600, q: 2, g: 0.3 }); },
-  reload() {
-    this.noise({ d: 0.05, type: 'bandpass', f: 1700, q: 5, g: 0.35 });
-    this.noise({ d: 0.06, type: 'bandpass', f: 2300, q: 5, g: 0.4, at: 0.85 });
-  },
+  magOut() { this.noise({ d: 0.05, type: 'bandpass', f: 1500, q: 5, g: 0.35 }); },
+  magIn() { this.noise({ d: 0.06, type: 'bandpass', f: 1100, q: 4, g: 0.5 }); this.noise({ d: 0.03, type: 'bandpass', f: 2600, q: 6, g: 0.3, at: 0.04 }); },
+  rack() { this.noise({ d: 0.05, type: 'bandpass', f: 2200, q: 5, g: 0.45 }); this.noise({ d: 0.05, type: 'bandpass', f: 2700, q: 5, g: 0.45, at: 0.1 }); },
+  shell() { this.tone({ f: 4200, f1: 3900, d: 0.08, g: 0.05, at: 0.35 }); this.tone({ f: 4600, f1: 4300, d: 0.06, g: 0.03, at: 0.5 }); },
   step(run) { this.noise({ d: 0.09, f: run ? 700 : 420, g: run ? 0.3 : 0.18, rev: 0.15 }); },
   hit() { this.noise({ d: 0.14, f: 450, g: 0.7, rev: 0.3 }); },
   hurt() { this.noise({ d: 0.2, f: 700, g: 0.6 }); this.tone({ type: 'sawtooth', f: 170, f1: 85, d: 0.3, g: 0.2, lp: 900 }); },
@@ -749,7 +750,10 @@ function human(x, z, yaw, P, Cl, mb, ms) {
   const hd = chain(tor, m4.T(0, 0.55, 0), m4.RX(P.hx || 0), m4.RZ(P.hz || 0));
   box(chain(hd, m4.T(0, 0.04, 0), m4.S(0.09, 0.1, 0.09)), Cl.skin, ms);
   box(chain(hd, m4.T(0, 0.17, 0.01), m4.S(0.2, 0.24, 0.22)), Cl.skin, ms);
-  if (Cl.hair) box(chain(hd, m4.T(0, 0.28, -0.02), m4.S(0.215, 0.07, 0.235)), Cl.hair, 3);
+  if (Cl.hair) {
+    box(chain(hd, m4.T(0, 0.28, -0.02), m4.S(0.215, 0.07, 0.235)), Cl.hair, 3);
+    box(chain(hd, m4.T(0, 0.19, -0.1), m4.S(0.215, 0.16, 0.05)), Cl.hair, 3);
+  }
   const hands = [];
   for (let k = 0; k < 2; k++) {
     const sd = k ? -1 : 1, Ar = P.arm[k];
@@ -774,21 +778,51 @@ function walkPose(ph, amt) {
   };
 }
 
+// 裝填動作關鍵影格：[進度, [肩前後, 肩外展, 手肘]]，arm[0] 左手、arm[1] 右手
+const RELOAD = 1.4;
+const RL_R = [[0, [-0.95, -0.3, -0.9]], [0.14, [-0.95, -0.3, -0.9]], [0.2, [-0.72, -0.32, -1.15]], [0.3, [-0.95, -0.3, -0.9]],
+  [0.86, [-0.95, -0.3, -0.9]], [0.9, [-1.05, -0.28, -0.82]], [1, [-0.95, -0.3, -0.9]]];
+const RL_L = [[0, [-0.65, -0.35, -0.95]], [0.14, [-0.55, -0.2, -0.8]], [0.32, [0.15, 0.12, -0.35]], [0.46, [0.15, 0.12, -0.45]],
+  [0.62, [-0.85, -0.55, -1.0]], [0.72, [-0.85, -0.55, -1.0]], [0.8, [-1.0, -0.5, -1.25]], [0.9, [-0.75, -0.5, -0.75]], [1, [-0.65, -0.35, -0.95]]];
+function keys(K, r) {
+  for (let i = 1; i < K.length; i++) if (r <= K[i][0]) {
+    const [t0, a] = K[i - 1], [t1, b] = K[i]; let u = (r - t0) / (t1 - t0); u = u * u * (3 - 2 * u);
+    return a.map((v, k) => v + (b[k] - v) * u);
+  }
+  return K[K.length - 1][1];
+}
+const xf = (m, x, y, z) => [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]];
+const mixArm = (a, b, w) => a.map((v, k) => v + (b[k] - v) * w);
+
 function drawPlayer() {
-  const p = S.p, a = S.aimT, amt = Math.min(1, p.spd / 2.3), w = walkPose(p.ph, amt);
+  const p = S.p, a = S.aimT, amt = Math.min(1, p.spd / 2.3), w = walkPose(p.ph, amt), kk = p.kick * a;
   const pitch = S.cam.pitch + S.cam.recoil;
   const aimSh = -Math.PI / 2 - pitch;
+  let arm = [
+    [w.sw * 0.8 * (1 - a) + (aimSh + 0.15 - 0.25 * kk) * a, 0.08 * (1 - a) - 0.5 * a, -0.25 * (1 - a) - (0.5 + 0.3 * kk) * a],
+    [-w.sw * 0.8 * (1 - a) + (aimSh - 0.35 * kk) * a, 0.08 * (1 - a), -0.35 * (1 - a) - 0.4 * kk * a]];
+  const r = p.reload > 0 ? 1 - p.reload / RELOAD : -1;
+  if (r >= 0) {
+    const wr = Math.min(1, r / 0.1, (1 - r) / 0.1);
+    arm = [mixArm(arm[0], keys(RL_L, r), wr), mixArm(arm[1], keys(RL_R, r), wr)];
+  }
   const P = {
-    y: w.y, lean: (1 - a) * Math.min(0.18, p.spd * 0.04), leg: w.leg, hx: -pitch * 0.5 * a,
-    arm: [
-      [w.sw * 0.8 * (1 - a) + (aimSh + 0.15) * a, 0.08 * (1 - a) - 0.5 * a, -0.25 * (1 - a) - 0.5 * a],
-      [-w.sw * 0.8 * (1 - a) + aimSh * a, 0.08 * (1 - a), -0.35 * (1 - a)]],
-    fall: p.fall, fallDir: -1,
+    y: w.y, lean: (1 - a) * Math.min(0.18, p.spd * 0.04) - 0.07 * kk, leg: w.leg, hx: -pitch * 0.5 * a + (r >= 0 ? 0.35 : 0),
+    arm, fall: p.fall, fallDir: -1,
   };
   const hands = human(p.x, p.z, p.yaw, P, PLAYER_COL, 3, 3);
   const g = hands[1];
-  box(chain(g, m4.T(0, -0.1, 0.03), m4.S(0.045, 0.2, 0.075)), [0.07, 0.07, 0.08], 7);
-  box(chain(g, m4.T(0, -0.02, -0.05), m4.S(0.04, 0.06, 0.12)), [0.05, 0.05, 0.05], 7);
+  const magIn = r < 0 || r < 0.2 || r > 0.62;
+  box(chain(g, m4.T(0, -0.1, 0.02), m4.S(0.042, 0.19, 0.05)), [0.06, 0.06, 0.07], 7);                       // 槍身
+  box(chain(g, m4.T(0, -0.105 + 0.045 * p.kick + (r > 0.86 && r < 0.93 ? 0.04 : 0), 0.055), m4.S(0.048, 0.21, 0.035)), [0.1, 0.1, 0.11], 7); // 滑套（射擊後座、拉滑套）
+  box(chain(g, m4.T(0, -0.02, -0.05), m4.S(0.04, 0.06, 0.1)), [0.05, 0.05, 0.05], 3);                        // 握把
+  if (magIn) box(chain(g, m4.T(0, -0.02, -0.105), m4.S(0.032, 0.045, 0.02)), [0.03, 0.03, 0.03], 7);          // 彈匣底
+  if (r > 0.32 && r < 0.62) box(chain(hands[0], m4.T(0, -0.06, 0.02), m4.S(0.03, 0.04, 0.12)), [0.04, 0.04, 0.04], 7); // 左手拿新彈匣
+  S.gunTip = xf(g, 0, -0.23, 0.05);
+  S.gunMag = xf(g, 0, -0.02, -0.12);
+  const gd = [-g[4], -g[5], -g[6]], gl = Math.hypot(...gd);
+  S.gunDir = gd.map(v => v / gl);
+  S.gunRight = [-Math.cos(p.yaw), 0, Math.sin(p.yaw)];
 }
 
 function drawEnemy(e) {
@@ -865,9 +899,12 @@ function drawLamps() {
   const key = S.items.find(it => it.type === 'key' && !it.taken);
   setLight(k++, key ? key.x : 0, 0.8, key ? key.z : 0, 2.2, 1.0, 0.8, 0.4, key ? 0.35 : 0);
   if (S.flash > 0) {
-    const p = S.p, fx = Math.sin(p.yaw), fz = Math.cos(p.yaw);
-    setLight(k++, p.x + fx * 0.8 - Math.cos(p.yaw) * 0.25, 1.45, p.z + fz * 0.8 + Math.sin(p.yaw) * 0.25, 9, 1.0, 0.7, 0.35, 7);
-    boxAtPos(p.x + fx * 0.75 - Math.cos(p.yaw) * 0.25, 1.42, p.z + fz * 0.75 + Math.sin(p.yaw) * 0.25, 0.12, 0.12, 0.12, [9, 6, 2.5], 6, Math.random() * 3);
+    const t = S.gunTip, d = S.gunDir;
+    setLight(k++, t[0] + d[0] * 0.1, t[1] + d[1] * 0.1, t[2] + d[2] * 0.1, 9, 1.0, 0.7, 0.35, 7);
+    for (let j = 0; j < 3; j++) {
+      const o = 0.04 + j * 0.06, sz = 0.11 - j * 0.03;
+      boxAtPos(t[0] + d[0] * o, t[1] + d[1] * o, t[2] + d[2] * o, sz, sz, sz, [9 - j * 2, 6 - j * 1.5, 2.5 - j * 0.6], 6, Math.random() * 3);
+    }
   }
   while (k < 16) setLight(k++, 0, 0, 0, 0, 0, 0, 0, 0);
 }
@@ -943,7 +980,11 @@ function fire() {
   const p = S.p;
   if (p.reload > 0 || p.fireCd > 0 || p.hp <= 0) return;
   if (p.ammo <= 0) { A.dry(); msg(p.reserve > 0 ? '彈匣空了 — 按 R 裝填' : '沒有子彈了'); p.fireCd = 0.3; return; }
-  p.ammo--; p.fireCd = 0.32; S.flash = 0.06; S.cam.recoil += 0.035; S.shake = 0.06; A.gun();
+  p.raise = Math.max(p.raise, 0.6);
+  p.ammo--; p.fireCd = 0.32; S.flash = 0.06; S.cam.recoil += 0.035; S.shake = 0.06; p.kick = 1; A.gun(); A.shell();
+  const gr = S.gunRight, gt = S.gunTip;
+  S.parts.push({ x: gt[0] - S.gunDir[0] * 0.12, y: gt[1] + 0.04, z: gt[2] - S.gunDir[2] * 0.12, vx: gr[0] * (1.6 + Math.random()), vy: 2 + Math.random(),
+    vz: gr[2] * (1.6 + Math.random()), life: 4, max: 4, col: [0.8, 0.58, 0.22], mat: 7, size: 0.018 });
   computeCam();
   const sp = S.aimT > 0.7 ? 0.006 : 0.05;
   let d = [C.fwd[0] + (Math.random() - 0.5) * sp, C.fwd[1] + (Math.random() - 0.5) * sp, C.fwd[2] + (Math.random() - 0.5) * sp];
@@ -1042,7 +1083,8 @@ function die() {
 function update(dt) {
   const p = S.p;
   S.t += dt; S.playTime += dt;
-  S.aimT += ((mouseR && p.reload <= 0 ? 1 : 0) - S.aimT) * Math.min(1, dt * 10);
+  p.raise -= dt;
+  S.aimT += (((mouseR || p.raise > 0) && p.reload <= 0 ? 1 : 0) - S.aimT) * Math.min(1, dt * 12);
   const f = (K.KeyW ? 1 : 0) - (K.KeyS ? 1 : 0), s = (K.KeyD ? 1 : 0) - (K.KeyA ? 1 : 0);
   const cy = S.cam.yaw, fx = Math.sin(cy), fz = Math.cos(cy), rx = -Math.cos(cy), rz = Math.sin(cy);
   const mx = fx * f + rx * s, mz = fz * f + rz * s, ml = Math.hypot(mx, mz);
@@ -1068,11 +1110,28 @@ function update(dt) {
   else if (ml > 0) p.yaw = lerpA(p.yaw, Math.atan2(mx, mz), dt * 9);
 
   p.fireCd -= dt;
-  if (p.reload > 0 && (p.reload -= dt) <= 0) { const n = Math.min(10 - p.ammo, p.reserve); p.ammo += n; p.reserve -= n; }
-  if (S.wantFire) { S.wantFire = false; fire(); }
+  p.kick *= Math.exp(-dt * 14);
+  if (p.reload > 0) {
+    const r0 = 1 - p.reload / RELOAD; p.reload -= dt; const r1 = 1 - p.reload / RELOAD;
+    const cross = x => r0 < x && r1 >= x;
+    if (cross(0.2)) {                      // 退出空彈匣，掉到地上
+      A.magOut(); const m = S.gunMag;
+      S.parts.push({ x: m[0], y: m[1], z: m[2], vx: (Math.random() - 0.5) * 0.4, vy: -0.5, vz: (Math.random() - 0.5) * 0.4, life: 8, max: 8, col: [0.05, 0.05, 0.05], mat: 7, size: 0.05 });
+    }
+    if (cross(0.62)) A.magIn();            // 插入新彈匣
+    if (cross(0.86)) A.rack();             // 拉滑套上膛
+    if (p.reload <= 0) { const n = Math.min(10 - p.ammo, p.reserve); p.ammo += n; p.reserve -= n; }
+  }
+  // 左鍵：已瞄準就擊發；未瞄準先快速舉槍再擊發
+  if (S.wantFire) {
+    S.wantFire = false;
+    if (p.reload <= 0 && p.hp > 0) { if (S.aimT > 0.8) fire(); else { p.raise = 0.9; p.pending = true; } }
+  }
+  if (p.pending && p.reload > 0) p.pending = false;
+  if (p.pending && S.aimT > 0.8) { p.pending = false; p.raise = Math.max(p.raise, 0.6); fire(); }
   if (S.wantReload) {
     S.wantReload = false;
-    if (p.reload <= 0 && p.ammo < 10 && p.reserve > 0) { p.reload = 1.3; A.reload(); }
+    if (p.reload <= 0 && p.ammo < 10 && p.reserve > 0) { p.reload = RELOAD; p.pending = false; }
   }
   S.cam.recoil *= Math.exp(-dt * 10);
   S.flash -= dt; S.shake *= Math.exp(-dt * 10); S.hurt = Math.max(0, S.hurt - dt * 1.4); S.stingCd -= dt;
@@ -1292,7 +1351,7 @@ function frame(now) {
   if (lost) return;
   const ms = now - last, dt = Math.min(0.05, ms / 1000); last = now;
   resize();
-  if (S.mode === 'play') update(dt);
+  if (S.mode === 'play' && !OFFSCREEN) update(dt); // 離屏測試模式由 __dbg.step() 推進
   else if (S.mode === 'dead' || S.mode === 'win') updateEnd(dt);
   else S.t += dt;
   if (!OFFSCREEN) render(dt); // 離屏測試模式只在 __capture() 時渲染
@@ -1308,6 +1367,7 @@ window.__dbg = {
   aim(on) { mouseR = on; },
   fire() { S.wantFire = true; },
   use() { S.wantUse = true; },
+  reload() { S.wantReload = true; },
   cam(yaw, pitch) { S.cam.yaw = yaw; S.cam.pitch = pitch; },
   tp(x, z) { S.p.x = x; S.p.z = z; },
   view() { computeCam(); return { pos: C.pos, fwd: C.fwd, wall: rayWorld(C.pos, C.fwd, 40, 0.03) }; },
